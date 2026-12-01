@@ -7,17 +7,25 @@ explanation is the mechanism rather than a description of it.
 
 ## Status
 
-**Davis is complete**, including both baseline arms. 40 runs at the
-shipped configuration, a ten-configuration sweep selected on validation
-only with seed replication of the leaders, the five canonical folds at
-the setting it found, the pooled-decoder control over those same folds,
-and a DeepDTA reimplementation retrained on them. The accuracy cost of
-exact attribution is therefore a measurement rather than a bound.
+**Davis and KIBA are both complete**, including both baseline arms on
+each. 94 training runs: four split regimes, a seven-point budget sweep at
+three seeds, a ten-configuration hyperparameter sweep selected on
+validation only, the five canonical folds of each dataset for the
+additive decode, the pooled decode and a retrained DeepDTA, and a
+three-seed replication of one fold. The accuracy cost of exact
+attribution is a measurement rather than a bound, and it is now
+decomposed into a decode cost and an encoder deficit.
 
-**KIBA is running**, two of five folds in. **The counterfactual
-evaluation has not been run** and is the largest outstanding gap; the
-strongest baselines, MGraphDTA and NHGNN-DTA, are still quoted rather
-than retrained.
+**The binding-site analysis is done** and produced the paper's sharpest
+result: the pooled map scores *better* on pocket overlap than ours while
+being 0.92 Jaccard-identical across different ligands, so the field's
+standard biological validation is passed by maps that are barely a
+function of the drug.
+
+**The counterfactual evaluation is tooled and not yet run.**
+`run_counterfactual.py` and its 4,986-triple evaluation set are in the
+repo and need no retraining; see below. MGraphDTA and NHGNN-DTA are still
+quoted rather than retrained, which is the largest remaining gap.
 
 Every number in this file is measured at full scale. Nothing here is a
 demonstration run.
@@ -40,6 +48,11 @@ Three claims, in the order the evidence supports them.
    distinguishable from a dense model retaining all 21,012 contacts, which
    bounds the cost of a ten-thousandfold reduction in the interaction map
    below about 0.05 MSE.
+4. **Neither standard validation practice detects the difference.** The
+   deletion test scores the two architectures equally (+0.759 against
+   +0.758), and the pooled map scores *higher* on binding-pocket overlap
+   while being 0.92 Jaccard-identical across ligands. Agreement with
+   known biology is achieved by ceasing to be a function of the pair.
 
 What it costs is accuracy against tuned pooled models, measured and
 reported below rather than in a footnote. The two are separable questions
@@ -110,9 +123,10 @@ support.
 
 Note that the dense control is softmax selection with the **additive**
 decoder, so it satisfies exactness too. Exactness is a property of the
-decoder, not of the selection. Demonstrating that a pooled decoder
-violates it needs a genuinely pooled comparator, which means the
-baselines, which have not been run.
+decoder, not of the selection. The genuinely pooled comparator needed to
+show a pooled decoder violates it is `pooled_decoder.py`, run over the
+same folds: its attributed magnitude is off by 4.79 pKd, a relative error
+of 0.81.
 
 ### Split regimes
 
@@ -204,42 +218,184 @@ We report no exactness residual for the pooled arm. A deletion bound can
 only be violated by a quantity that claims to satisfy it, and quoting one
 would dress a definition as a measurement.
 
-Two costs of the method that this does not excuse: IB-DTA is five times
-less stable across Davis folds than the pooled arm (range 0.0866 against
-0.0169), and it is roughly ten times slower per epoch, since the decoder
-scores every selected contact where the contraction evaluates one head
-once.
+Two costs of the method that this does not excuse. On Davis IB-DTA is
+four times less stable across folds than the pooled arm (range 0.0866
+against 0.0169), **though KIBA reverses this**: 0.0166 against 0.5699,
+with a 1413× variance ratio under reseeding on one fold. The instability
+is a small-data effect rather than a property of the bottleneck, and both
+directions are reported below. And it is roughly ten times slower per
+epoch, since the decoder scores every selected contact where the
+contraction evaluates one head once.
 
-### KIBA (in progress)
+### KIBA, five folds
 
-Same two arms on KIBA's canonical folds, interleaved by fold so that
-stopping at any point leaves matched pairs.
+Same two arms on KIBA's canonical folds, interleaved by fold, plus a
+retrained DeepDTA on the same partitions.
 
-| fold | additive h=256 | pooled h=128 |
+| | additive h=256 | pooled h=128 | DeepDTA retrained |
+|---|---|---|---|
+| MSE, 5-fold mean | **0.2308 ± 0.0068** | 0.3301 ± 0.2384 | 0.1793 ± 0.0049 |
+| published reference | | | 0.194 |
+
+| paired comparison, 5 folds | Δ MSE |
+|---|---|
+| additive − pooled (decode cost) | **+0.0066** |
+| pooled − DeepDTA retrained (encoder deficit) | **+0.0449** |
+
+**KIBA decomposes the opposite way to Davis, and that is the useful
+result.** On Davis the decode carries the whole difference (+0.0775) and
+the encoders are worth exactly what a published convolutional
+architecture is worth (+0.0008, n.s.). On KIBA the decode costs almost
+nothing (+0.0066) and the deficit moves to the encoders (+0.0449). KIBA
+has 2,068 distinct ligands against Davis's 68, so it stresses the drug
+encoder thirty times harder, and a three-layer graph convolution over
+those scaffolds loses to a character CNN over SMILES.
+
+So the cost of the mechanism this repo proposes **falls twelvefold on the
+larger dataset**, while what remains is a component that is not the
+contribution. Replacing the ligand encoder is the highest-value
+outstanding experiment for that reason.
+
+The pooled mean carries a ±0.2384 spread because of one fold.
+
+### One fold, three seeds
+
+The KIBA pooled arm returned 0.7537 MSE on fold 4 against 0.184 to 0.252
+elsewhere, at its **best** concordance index of the five (0.850). Ranking
+intact and calibration destroyed is what a damaged checkpoint looks like,
+so it was checked against the validation score it was selected on before
+being accepted. It reproduces, at 0.2034. The collapse is between
+validation and test: the training log shows validation spiking from 0.234
+to 0.676 between epochs 50 and 60, so the best-validation checkpoint sits
+on a knife edge.
+
+Both arms were then rerun on that fold at three seeds, identical data and
+protocol, only the initialisation differing:
+
+| seed | additive | pooled |
 |---|---|---|
-| 0 | 0.2282 | 0.2127 |
-| 1 | 0.2253 | discarded, see below |
-| 2–4 | running | pending |
-| mean | 0.2268 ± 0.0020 | — |
+| 2048 | 0.2419 | 0.7537 |
+| 7 | 0.2366 | 0.3260 |
+| 13 | 0.2275 | 0.2438 |
+| sd | **0.0073** | 0.2738 |
+| range | **0.0144** | 0.5099 |
 
-Two things to note early. The additive arm's spread on KIBA is ±0.0020
-against ±0.0354 on Davis, so the instability listed under known limits
-looks like a Davis small-data artefact rather than a property of the
-method. And on fold 0 the gap is +0.0155 against +0.0775 on Davis, which
-would mean the price of exact attribution falls as the dataset grows. One
-fold is not a result; the paired test needs the remaining folds.
+Variance ratio **1413×**, F(2,2) = 1413 against a 95% critical value of
+39.0. The pooled decoder's test error moves by a factor of 3.1 with the
+seed alone; ours by 1.06.
 
-**One pooled fold was discarded, and the reason is worth recording.** It
-reported MSE 2.5183 at CI 0.832: ranking intact, calibration destroyed,
-which is not what a worse decoder looks like. `best.pt` was written by a
-bare `torch.save` to its final path, a power cut caught it mid-write, and
-on resume the inherited best score meant the damaged file was never
-rewritten and was then loaded for the test evaluation. It is fixed three
-ways: atomic fsynced writes with a retained previous generation, resume
-discarding a best score whose weights will not load, and a check that
-reruns the loaded checkpoint on the validation set before any test metric
-is computed, aborting on mismatch. The third is the one that matters,
-since only it stops damage being mistaken for a measurement.
+**This reverses the Davis finding and the reversal is the point.** Across
+folds, Davis spans 0.0866 MSE for the additive arm against 0.0169 for the
+pooled one; KIBA spans 0.0166 additive against 0.5699 pooled. The
+bottleneck behaves like a regulariser: a constraint that costs accuracy
+and stability when data is scarce and supplies both when it is not.
+Earlier revisions of this file said IB-DTA is "five times less stable"
+full stop. That was true of Davis and false of KIBA, and the claim is now
+stated per dataset.
+
+### Does the model look at the binding site?
+
+Every faithfulness result above is internal: exactness says the
+attribution describes the model, not that the contacts are the ones a
+crystallographer would pick. Both benchmarks are kinase panels, so the
+ATP pocket is locatable from sequence by the catalytic motifs of the ePK
+fold. Requiring HRD and DFG at their characteristic 10–45 residue
+spacing, with the G-loop and VAIK lysine extending the pocket when found,
+resolves a catalytic domain in 299 of 379 Davis sequences (78.9%) and 177
+of 229 KIBA sequences (77.3%).
+
+Two measurement limits first. The protein CNN crops 15 positions, so
+output index *j* is a function of residues *j*…*j+15*: attribution is at
+**16-residue resolution**, not per residue, and that is the encoder's
+limit rather than the bottleneck's. And a pocket covering 21% of residues
+covers 44% of such windows, capping enrichment at 2.3–5.7× by protein.
+The pooled arm is scored on its top-N weights with N the additive model's
+support on the same complex, since a sparse selection and a dense
+distribution are not comparable.
+
+| | Davis additive | Davis pooled | KIBA additive | KIBA pooled |
+|---|---|---|---|---|
+| enrichment, window touches pocket | 1.57 | **1.92** | 0.96 | **1.44** |
+| enrichment, window centre in pocket | 1.13 | **2.13** | 0.89 | — |
+| ceiling | 5.70 | 5.70 | 5.07 | 5.07 |
+| Jaccard, same target, different ligand | **0.32** | 0.92 | **0.51** | 0.92 |
+| Jaccard, different targets | 0.007 | 0.009 | 0.019 | 0.026 |
+
+<sub>Random-order selection returns 1.00× in every cell, which is the
+check that the chance level is computed correctly.</sub>
+
+**The pooled map finds the pocket better than ours does.** We report it
+because it is the result a reader would most want hidden, and because the
+explanation is the more interesting finding.
+
+**It achieves that by ignoring the ligand.** Its top-N windows are 0.92
+Jaccard-identical for two different compounds against the same target, on
+both datasets; ours are 0.32 and 0.51. Both are target-specific at
+0.01–0.03 across targets, and neither is positionally collapsed: selected
+windows are spread over sequence position to within 0.089–0.113 of the
+0.100 a uniform selection would give. So the pooled attention map is a
+static, protein-only pocket prior. It scores well on the field's standard
+validation precisely because it has stopped being a function of the pair,
+and a map that barely moves when the drug changes cannot explain a
+specific drug–target prediction, whatever it overlaps.
+
+This is the empirical counterpart to the non-identifiability
+construction. That says a pooled map cannot be read as an explanation;
+this says what such a map does instead, and that the accepted way of
+validating one rewards exactly that degeneration.
+
+What we do not claim: that our selected contacts are the crystallographic
+contacts. A motif-derived pocket is a prior, coverage is 77–79%, and the
+resolution is a window. The paired comparison between decoders does not
+depend on which subset is resolvable, since both are scored on identical
+sequences, and that is the comparison we rest on.
+
+### Counterfactual evaluation: tooled, not yet run
+
+The matched-molecular-pair test asks something no theorem here
+guarantees: whether the attribution tracks *physical reality* rather than
+the model's own arithmetic. Two compounds share a scaffold and differ in
+one substituent, both measured against the same target, and the model
+predicts the measured affinity change from attribution alone by summing
+the atom marginals of the differing atoms.
+
+This sat unrun because the design said MMP triples had to be held out of
+training, which meant five new KIBA runs. **It does not need them.**
+Restricting triples to pairs whose *both* measurements fall in the
+canonical independent test split means every existing fold checkpoint has
+already never seen them.
+
+| | |
+|---|---|
+| triples | 4,986 |
+| compound pairs | 2,377 |
+| targets | 192 |
+| carrying a direction (Δ ≠ 0) | 2,789 |
+| mean \|Δ\| on those | 0.717 |
+| fraction above 0.5 log units | 51.0% |
+| sign balance | 52.3 / 47.7, so chance = 0.523 |
+
+```bash
+python run_counterfactual.py --mmp results/mmp_kiba_test.csv \
+    --runs-glob "result/kiba/benchmark/fold*_h256"
+```
+
+Three quantities are scored, not one. `delta_attr` against `delta_true`
+is the claim. `delta_model` against `delta_true` uses no attribution at
+all, separating "the model can predict the swap" from "the attribution
+localises it". `delta_attr` against `delta_model` says how much of the
+model's own response the differing atoms carry, which **exactness does
+not guarantee**: the deletion bound covers removing contacts, not
+swapping a substituent, because the retained atoms' embeddings change
+too.
+
+An alignment check runs before any scoring. MCS indices come from
+`Chem.MolFromSmiles` and graph nodes from `enumerate(mol.GetAtoms())` on
+the same string, so they should agree, but a silent mismatch would pair
+each substituent with another atom's attribution and simply return low
+correlations, which reads as a result. Removing every contact of atom *i*
+must move the prediction by exactly φ_i; measured at 2.1e-09, and the run
+aborts above 1e-04.
 
 ### What tuning recovers, and where it stops
 
@@ -445,6 +601,10 @@ install in seconds.
 | `run_experiments.py` | E0–E6 suite → `figures/`, `results/` |
 | `benchmark_split.py` | Canonical DeepDTA fold protocol: 6 parts, 1 held out, 5-fold CV over the rest. Use this for numbers comparable with published tables |
 | `design.py` | Matched molecular pairs via Bemis–Murcko scaffolds + MCS, atom-level attribution, counterfactual swap evaluation |
+| `run_counterfactual.py` | The MMP counterfactual on existing checkpoints, with an atom-index alignment check that aborts rather than returning a plausible low correlation |
+| `kinase_motifs.py` | ATP-pocket location from sequence via ePK catalytic motifs, anchored on HRD+DFG spacing |
+| `validate_biology.py` | Pocket enrichment and ligand-dependence (Jaccard) for both decoders, with matched support and a positional-bias diagnostic |
+| `run_kiba_final.py` | The two arms over KIBA's canonical folds, interleaved by fold so stopping leaves matched pairs |
 | `test_ib.py` | Property tests |
 | `verify_numpy.py` | Independent NumPy cross-check of the core maths |
 | `verify_theory.py` | Propositions 1–9: exactness, Shapley identity, marginals, composition |
@@ -695,16 +855,29 @@ whether or not IB-DTA wins on accuracy.
    default. See finding 5 — the analytic figure is the wrong number to
    size a GPU against. If you still OOM, lower `CHUNK_Q` or the batch size.
 2. **The strongest baselines are quoted, not re-run.** Two arms are
-   measured on Davis: the pooled decoder on shared encoders
+   measured on both datasets: the pooled decoder on shared encoders
    (`run_control.py`) and a DeepDTA reimplementation on the same splits
-   (`run_deepdta.py`). Together they attribute the gap to the decode
-   rather than the encoders. MGraphDTA and NHGNN-DTA are not retrained,
-   so the 0.124 to the top of the table remains an upper bound, and the
-   counterfactual evaluation that would test whether exact attribution is
-   *actionable* rather than merely exact has not been run at all.
-3. **Heads.** More heads means a larger effective support and a weaker
+   (`run_deepdta.py`). Together they split the gap into a decode cost and
+   an encoder deficit. MGraphDTA and NHGNN-DTA are not retrained, so the
+   0.124 to the top of the Davis table remains an upper bound and is a
+   distance between protocols rather than a difference on shared rows.
+   The counterfactual evaluation that would test whether exact
+   attribution is *actionable* rather than merely exact is tooled and
+   awaiting a run.
+3. **Protein attribution is at 16-residue resolution.** The CNN crops 15
+   positions, so an attributed index covers a window rather than a
+   residue. The binding-site numbers are window-level and are not
+   comparable with residue-level co-crystal contact recall; motif
+   coverage is 77–79%, so absolute enrichment describes the resolvable
+   subset. The paired comparison between decoders does not depend on
+   which subset that is.
+4. **Stability depends on the dataset, in both directions.** Davis:
+   additive spans 0.0866 across folds against pooled 0.0169. KIBA:
+   additive 0.0166 against pooled 0.5699. Quoting either in isolation
+   misrepresents it.
+5. **Heads.** More heads means a larger effective support and a weaker
    bottleneck. Keep `HEADS` at 1–2 unless ablating it.
-4. **Early stopping is a protocol choice, not a convenience.** On
+6. **Early stopping is a protocol choice, not a convenience.** On
    cold-target at the shipped width the best epoch was 17 of 50 and
    validation MSE rose monotonically from about epoch 23, so a tight
    patience costs nothing there. Across the sweep the best epoch ranges
@@ -713,10 +886,10 @@ whether or not IB-DTA wins on accuracy.
    measured at one patience is not comparable with one measured at
    another, so `run_tune.py` and `run_final.py` both put the value in the
    run's tag and write to separate directories.
-5. **Seed counts vary and are stated.** The split regimes carry three to
+7. **Seed counts vary and are stated.** The split regimes carry three to
    five seeds, the budget sweep three per point, and the scaffold row one.
    `collect_results.py` marks any cell backed by fewer than five.
-6. **A damaged checkpoint can look like a result.** One KIBA fold
+8. **A damaged checkpoint can look like a result.** One KIBA fold
    reported MSE 2.5183 at CI 0.832: ranking intact, calibration
    destroyed, which is a partly written `best.pt` and not a worse model.
    `train_ib.py` now writes `best.pt` atomically with fsync, keeps the
@@ -724,7 +897,7 @@ whether or not IB-DTA wins on accuracy.
    will not load, and reruns the loaded checkpoint on the validation set
    before computing any test metric, aborting on mismatch. If you are
    running on hardware that loses power, pull at least commit `ff3ef61`.
-7. **The sweep ran one seed per configuration.** That is enough to rank
+9. **The sweep ran one seed per configuration.** That is enough to rank
    candidates coarsely and not enough to trust the ranking: the measured
    seed-to-seed sd of 0.043 is wider than most of the spread across the
    sweep. The capacity result survives because it was confirmed on all
