@@ -22,9 +22,12 @@ being 0.92 Jaccard-identical across different ligands, so the field's
 standard biological validation is passed by maps that are barely a
 function of the drug.
 
-**The counterfactual evaluation is tooled and not yet run.**
-`run_counterfactual.py` and its 4,986-triple evaluation set are in the
-repo and need no retraining; see below. MGraphDTA and NHGNN-DTA are still
+**The counterfactual evaluation is done**, and it is the third negative
+result: the exact attribution does not predict the effect of a
+substituent swap, at sign accuracy 0.114 against 0.523 chance and 0.541
+where the support contains the edited atoms, while the model's own
+predictions of the same quantity reach 0.675. Exactness is necessary but
+not sufficient for actionability. MGraphDTA and NHGNN-DTA are still
 quoted rather than retrained, which is the largest remaining gap.
 
 Every number in this file is measured at full scale. Nothing here is a
@@ -53,6 +56,10 @@ Three claims, in the order the evidence supports them.
    +0.758), and the pooled map scores *higher* on binding-pocket overlap
    while being 0.92 Jaccard-identical across ligands. Agreement with
    known biology is achieved by ceasing to be a function of the pair.
+5. **Exactness is not sufficient for design.** Measured against 4,986
+   matched-pair affinity differences, the exact attribution does not
+   predict a substituent swap, even where the support contains the
+   edited atoms. This one cuts against the method proposed here.
 
 What it costs is accuracy against tuned pooled models, measured and
 reported below rather than in a footnote. The two are separable questions
@@ -350,7 +357,7 @@ resolution is a window. The paired comparison between decoders does not
 depend on which subset is resolvable, since both are scored on identical
 sequences, and that is the comparison we rest on.
 
-### Counterfactual evaluation: tooled, not yet run
+### Counterfactual evaluation: the attribution does not survive it
 
 The matched-molecular-pair test asks something no theorem here
 guarantees: whether the attribution tracks *physical reality* rather than
@@ -368,11 +375,9 @@ already never seen them.
 | | |
 |---|---|
 | triples | 4,986 |
-| compound pairs | 2,377 |
-| targets | 192 |
+| compound pairs / targets | 2,377 / 192 |
 | carrying a direction (Δ ≠ 0) | 2,789 |
 | mean \|Δ\| on those | 0.717 |
-| fraction above 0.5 log units | 51.0% |
 | sign balance | 52.3 / 47.7, so chance = 0.523 |
 
 ```bash
@@ -380,22 +385,58 @@ python run_counterfactual.py --mmp results/mmp_kiba_test.csv \
     --runs-glob "result/kiba/benchmark/fold*_h256"
 ```
 
-Three quantities are scored, not one. `delta_attr` against `delta_true`
-is the claim. `delta_model` against `delta_true` uses no attribution at
-all, separating "the model can predict the swap" from "the attribution
-localises it". `delta_attr` against `delta_model` says how much of the
-model's own response the differing atoms carry, which **exactness does
-not guarantee**: the deletion bound covers removing contacts, not
-swapping a substituent, because the retained atoms' embeddings change
-too.
+Five fold checkpoints, mean ± sd:
 
-An alignment check runs before any scoring. MCS indices come from
-`Chem.MolFromSmiles` and graph nodes from `enumerate(mol.GetAtoms())` on
-the same string, so they should agree, but a silent mismatch would pair
-each substituent with another atom's attribution and simply return low
-correlations, which reads as a result. Removing every contact of atom *i*
-must move the prediction by exactly φ_i; measured at 2.1e-09, and the run
-aborts above 1e-04.
+| | Pearson | sign acc. | Δ̂ = 0 |
+|---|---|---|---|
+| Δ_model vs Δ_true | **+0.570 ± .015** | **0.675 ± .015** | 0% |
+| Δ̂ vs Δ_true | −0.007 ± .049 | 0.114 ± .070 | 78.4% |
+| Δ̂ vs Δ_model | −0.010 ± .049 | 0.100 ± .058 | 78.4% |
+| *support covers the edit* | | | |
+| Δ̂ vs Δ_true | +0.012 ± .097 | 0.541 ± .037 | 0% |
+| Δ̂ vs Δ_model | +0.007 ± .090 | 0.514 ± .046 | 0% |
+
+**The model predicts the swap; its attribution does not.** Δ_model reaches
+sign accuracy 0.675 against 0.523 chance with a spread of 0.015, so a
+substituent's effect is represented somewhere in the network. The exact
+attribution reaches 0.114.
+
+**Most of that is silence rather than error.** An edited atom outside the
+support has φ exactly 0, so Δ̂ is zero and matches no sign, which drags
+sign accuracy below chance while leaving the correlation at zero. The
+support contains 5.5% of edited atoms (1.1% to 12.6% by fold) and at
+least one edited atom in 20.1% of triples.
+
+**Conditioning on coverage does not rescue it**, which is the control for
+the obvious objection. Where the support does contain the edit, sign
+accuracy is 0.541 ± 0.037 against a 0.525 chance level on those subsets,
+paired t₄ = 1.04. Requiring *every* edited atom to be selected does not
+change it. Nor does Δ̂ track the model's own response there (0.514 against
+0.519), so the network's reaction to a swap is carried by the encoders
+redistributing contributions over the atoms that did **not** change.
+
+**What this costs and what it does not.** Exactness, Shapley equivalence,
+identifiability and the ligand-invariance result are untouched; they are
+verified identities or separate measurements. What it withdraws is the
+inference from them to design. An attribution can be exact, complete and
+Shapley-equal and still fail to predict the consequence of an edit,
+because the deletion bound holds embeddings fixed and a swap recomputes
+them. **Exactness is necessary but not sufficient for actionability**, as
+the deletion audit found ranking necessary but not sufficient for
+exactness.
+
+An alignment check runs before any scoring, since a mismatch between MCS
+atom indices and graph node order would pair each substituent with
+another atom's attribution and simply return low correlations, which
+reads as a result. Removing every contact of atom *i* must move the
+prediction by exactly φ_i; measured at 1e-06 or better on all five folds,
+and the run aborts above 1e-04.
+
+**The control still to run.** The dense-softmax additive variant
+satisfies exactness with no sparsity, so its support covers every atom.
+If it also fails this test the claim is general; if it passes, the claim
+narrows to sparse bottlenecks specifically. That arm is the highest-value
+outstanding experiment.
 
 ### What tuning recovers, and where it stops
 
@@ -605,6 +646,8 @@ install in seconds.
 | `kinase_motifs.py` | ATP-pocket location from sequence via ePK catalytic motifs, anchored on HRD+DFG spacing |
 | `validate_biology.py` | Pocket enrichment and ligand-dependence (Jaccard) for both decoders, with matched support and a positional-bias diagnostic |
 | `run_kiba_final.py` | The two arms over KIBA's canonical folds, interleaved by fold so stopping leaves matched pairs |
+| `run_kiba_splits.py` | KIBA cold-drug and scaffold for both arms, with degradation against each arm's own benchmark mean |
+| `ligand_dependence.py` | Jaccard overlap across folds and budgets against a size-matched random null, which separates "selects the same windows" from "selects more windows" |
 | `test_ib.py` | Property tests |
 | `verify_numpy.py` | Independent NumPy cross-check of the core maths |
 | `verify_theory.py` | Propositions 1–9: exactness, Shapley identity, marginals, composition |
