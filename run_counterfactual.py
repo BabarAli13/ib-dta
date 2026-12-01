@@ -333,7 +333,7 @@ def run_one(run_dir, mmp, device, batch_size):
     verify_alignment(model, need[:8], device)
     attr = attributions(model, need, device, batch_size)
 
-    d_attr, d_model, d_true, covered = [], [], [], []
+    d_attr, d_model, d_true, covered, full = [], [], [], [], []
     n_diff_atoms, n_diff_in_support = 0, 0
     for r in mmp.itertuples(index=False):
         ka, kb = (r.smiles_a, r.protein), (r.smiles_b, r.protein)
@@ -353,11 +353,13 @@ def run_one(run_dir, mmp, device, batch_size):
         n_diff_atoms += len(ia) + len(ib)
         n_diff_in_support += hits
         covered.append(hits > 0)
+        full.append(hits == len(ia) + len(ib))
         d_attr.append(float(pa[ia].sum()) - float(pb[ib].sum()))
         d_model.append(ya - yb)
         d_true.append(float(r.delta))
 
     cov = np.asarray(covered, bool)
+    fullcov = np.asarray(full, bool)
     da = np.asarray(d_attr, float)
     dm = np.asarray(d_model, float)
     dt = np.asarray(d_true, float)
@@ -384,6 +386,12 @@ def run_one(run_dir, mmp, device, batch_size):
                                       "delta_attr vs delta_true, support covers the edit"),
         "attr_vs_model_covered": score(da[cov], dm[cov],
                                        "delta_attr vs delta_model, support covers the edit"),
+        # "covers the edit" above means at least one edited atom is
+        # selected, so delta_attr is still a partial sum. This row is the
+        # strict version: every edited atom selected, so the predicted
+        # swap is complete and the comparison is clean. Expect a small n.
+        "attr_vs_true_full": score(da[fullcov], dt[fullcov],
+                                   "delta_attr vs delta_true, EVERY edited atom selected"),
     }
 
 
@@ -455,7 +463,8 @@ def main():
 
     # ---- report ----------------------------------------------------------
     keys = ("attr_vs_true", "model_vs_true", "attr_vs_model",
-            "attr_vs_true_covered", "attr_vs_model_covered")
+            "attr_vs_true_covered", "attr_vs_model_covered",
+            "attr_vs_true_full")
 
     print(f"\n{'=' * 74}\n  Does the support contain the atoms being edited?"
           f"\n{'=' * 74}")
@@ -477,17 +486,19 @@ def main():
         rows = [r[k] for r in results if r[k].get("n", 0) >= 2]
         if not rows:
             continue
-        print(f"\n{rows[0]['label']}   n={rows[0]['n']:,} "
-              f"(directional {rows[0].get('n_directional', 0):,})")
-        print(f"  {'':8}{'Pearson':>10}{'Spearman':>10}{'sign':>9}"
-              f"{'chance':>9}{'MAE':>9}{'pred==0':>9}")
+        # n differs per fold for the conditioned rows, since coverage
+        # does, so it belongs in the table and not in the header.
+        print(f"\n{rows[0]['label']}")
+        print(f"  {'':8}{'n':>7}{'dir':>7}{'Pearson':>9}{'Spearman':>9}"
+              f"{'sign':>8}{'chance':>8}{'MAE':>8}{'pred==0':>9}")
         for r, res in zip(results, rows):
             z = res.get("n_zero_pred", 0)
             nd = max(res.get("n_directional", 1), 1)
             print(f"  {os.path.basename(r['run'])[:8]:8}"
-                  f"{res['pearson']:>10.3f}{res['spearman']:>10.3f}"
-                  f"{res['sign_acc']:>9.3f}{res['sign_chance']:>9.3f}"
-                  f"{res['mae']:>9.3f}{z / nd:>8.1%}")
+                  f"{res['n']:>7,}{res.get('n_directional', 0):>7,}"
+                  f"{res['pearson']:>9.3f}{res['spearman']:>9.3f}"
+                  f"{res['sign_acc']:>8.3f}{res['sign_chance']:>8.3f}"
+                  f"{res['mae']:>8.3f}{z / nd:>8.1%}")
         if len(rows) > 1:
             for name in ("pearson", "spearman", "sign_acc", "mae"):
                 v = [x[name] for x in rows if np.isfinite(x[name])]
