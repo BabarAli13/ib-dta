@@ -157,8 +157,21 @@ def main():
 
     deadline = time.time() + args.hours * 3600 if args.hours else None
     est = {tag: args.est * 3600 for tag, _ in ARMS}
+    # True until that arm has finished one run here. Before then `est` is
+    # a guess, and refusing to start on a guess is how a queue spends a
+    # whole session doing nothing: the first invocation declines because
+    # the assumed length exceeds the budget, so no run ever completes and
+    # the assumption is never replaced. train_ib.py checkpoints every
+    # epoch and resumes from last.pt, so a run cut short by the deadline
+    # costs the remainder of one epoch, not the run.
+    guessed = {tag: True for tag, _ in ARMS}
     for i, (sp, tag, over) in enumerate(jobs, 1):
-        if deadline and (deadline - time.time()) < est[tag]:
+        if deadline and guessed[tag] and (deadline - time.time()) < est[tag]:
+            print(f"  {tag}: no run has been timed yet, so the "
+                  f"{est[tag] / 3600:.0f}h estimate is a guess. Starting "
+                  f"anyway; it resumes if the deadline cuts it short.",
+                  flush=True)
+        elif deadline and (deadline - time.time()) < est[tag]:
             print(f"\n  {(deadline - time.time()) / 60:.0f} min left and a "
                   f"{tag} run needs about {est[tag] / 60:.0f} min. "
                   f"Stopping cleanly; rerun to continue.")
@@ -176,7 +189,7 @@ def main():
             print(f"  {tag} {sp} FAILED (exit {rc}); continuing",
                   file=sys.stderr, flush=True)
             continue
-        est[tag] = dt
+        est[tag], guessed[tag] = dt, False
         print(f"  {tag} {sp} finished in {_hms(dt)}", flush=True)
         with open(args.log, "a") as f:
             f.write(f"{tag}\t{sp}\t{dt:.0f}\n")
