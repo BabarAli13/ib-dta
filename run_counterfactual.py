@@ -240,14 +240,22 @@ def attributions(model, items, device, batch_size=8):
         tb = torch.stack(toks)[:, :p_max].to(device)
         lb = torch.tensor(plens).to(device)
 
-        y, contrib, _ = model(fb, ab, mb, tb, lb)
+        y, contrib, alpha = model(fb, ab, mb, tb, lb)
         if contrib.dim() == 3:
             contrib = contrib.unsqueeze(1)
+        if alpha.dim() == 3:
+            alpha = alpha.unsqueeze(1)
         phi = contrib.sum(dim=(1, 3)).float().cpu().numpy()   # (B, n_max)
+        # How many selected contacts each atom owns. An atom with none
+        # has phi exactly 0 not because it is unimportant but because the
+        # bottleneck never looked at it, and the two must not be confused.
+        nsel = (alpha > 0).sum(dim=(1, 3)).cpu().numpy()      # (B, n_max)
         yv = y.reshape(-1).float().cpu().numpy()
 
         for k, (smi, prot) in enumerate(chunk):
-            out[(smi, prot)] = (phi[k, :natoms[k]].copy(), float(yv[k]))
+            n = natoms[k]
+            out[(smi, prot)] = (phi[k, :n].copy(), float(yv[k]),
+                                nsel[k, :n].copy())
     return out
 
 
@@ -325,13 +333,14 @@ def run_one(run_dir, mmp, device, batch_size):
     verify_alignment(model, need[:8], device)
     attr = attributions(model, need, device, batch_size)
 
-    d_attr, d_model, d_true = [], [], []
+    d_attr, d_model, d_true, covered = [], [], [], []
+    n_diff_atoms, n_diff_in_support = 0, 0
     for r in mmp.itertuples(index=False):
         ka, kb = (r.smiles_a, r.protein), (r.smiles_b, r.protein)
         if ka not in attr or kb not in attr:
             continue
-        pa, ya = attr[ka]
-        pb, yb = attr[kb]
+        pa, ya, sa = attr[ka]
+        pb, yb, sb = attr[kb]
         ia = [i for i in _parse_idx(r.diff_atoms_a) if i < len(pa)]
         ib = [i for i in _parse_idx(r.diff_atoms_b) if i < len(pb)]
         # A triple whose differing atoms all fall outside the encoded
@@ -339,15 +348,42 @@ def run_one(run_dir, mmp, device, batch_size):
         # than scored as a predicted zero.
         if not ia and not ib:
             continue
+        hits = int(sum(1 for i in ia if sa[i] > 0)
+                   + sum(1 for i in ib if sb[i] > 0))
+        n_diff_atoms += len(ia) + len(ib)
+        n_diff_in_support += hits
+        covered.append(hits > 0)
         d_attr.append(float(pa[ia].sum()) - float(pb[ib].sum()))
         d_model.append(ya - yb)
         d_true.append(float(r.delta))
 
+    cov = np.asarray(covered, bool)
+    da = np.asarray(d_attr, float)
+    dm = np.asarray(d_model, float)
+    dt = np.asarray(d_true, float)
+
     return {
         "run": run_dir,
-        "attr_vs_true": score(d_attr, d_true, "delta_attr vs delta_true"),
-        "model_vs_true": score(d_model, d_true, "delta_model vs delta_true"),
-        "attr_vs_model": score(d_attr, d_model, "delta_attr vs delta_model"),
+        "support_coverage": {
+            "n_triples": int(len(cov)),
+            "triples_with_an_edited_atom_in_support": int(cov.sum()),
+            "frac_triples_covered": float(cov.mean()) if len(cov) else 0.0,
+            "n_edited_atoms": int(n_diff_atoms),
+            "n_edited_atoms_in_support": int(n_diff_in_support),
+            "frac_edited_atoms_in_support":
+                float(n_diff_in_support / n_diff_atoms) if n_diff_atoms else 0.0,
+        },
+        "attr_vs_true": score(da, dt, "delta_attr vs delta_true"),
+        "model_vs_true": score(dm, dt, "delta_model vs delta_true"),
+        "attr_vs_model": score(da, dm, "delta_attr vs delta_model"),
+        # Conditioned on the support actually containing the edit. If the
+        # unconditional rows are flat only because the bottleneck never
+        # selected the substituent, these are the rows that say whether
+        # the attribution is wrong or merely silent.
+        "attr_vs_true_covered": score(da[cov], dt[cov],
+                                      "delta_attr vs delta_true, support covers the edit"),
+        "attr_vs_model_covered": score(da[cov], dm[cov],
+                                       "delta_attr vs delta_model, support covers the edit"),
     }
 
 
@@ -418,7 +454,24 @@ def main():
         raise SystemExit("no run produced a result")
 
     # ---- report ----------------------------------------------------------
-    keys = ("attr_vs_true", "model_vs_true", "attr_vs_model")
+    keys = ("attr_vs_true", "model_vs_true", "attr_vs_model",
+            "attr_vs_true_covered", "attr_vs_model_covered")
+
+    print(f"\n{'=' * 74}\n  Does the support contain the atoms being edited?"
+          f"\n{'=' * 74}")
+    print(f"  {'':8}{'triples cov.':>14}{'edited atoms cov.':>20}")
+    for r in results:
+        c = r.get("support_coverage")
+        if not c:
+            continue
+        print(f"  {os.path.basename(r['run'])[:8]:8}"
+              f"{c['frac_triples_covered']:>13.1%}"
+              f"{c['frac_edited_atoms_in_support']:>19.1%}")
+    print("\n  An edited atom outside the support has phi exactly 0, so the"
+          "\n  predicted swap is 0 and matches no sign. That is the"
+          "\n  attribution being SILENT about the edit, which is a different"
+          "\n  failure from being wrong about it, and the two rows below"
+          "\n  separate them.")
     print(f"\n{'=' * 74}\n  Counterfactual evaluation, {len(results)} run(s)\n{'=' * 74}")
     for k in keys:
         rows = [r[k] for r in results if r[k].get("n", 0) >= 2]
@@ -427,12 +480,14 @@ def main():
         print(f"\n{rows[0]['label']}   n={rows[0]['n']:,} "
               f"(directional {rows[0].get('n_directional', 0):,})")
         print(f"  {'':8}{'Pearson':>10}{'Spearman':>10}{'sign':>9}"
-              f"{'chance':>9}{'MAE':>9}")
+              f"{'chance':>9}{'MAE':>9}{'pred==0':>9}")
         for r, res in zip(results, rows):
+            z = res.get("n_zero_pred", 0)
+            nd = max(res.get("n_directional", 1), 1)
             print(f"  {os.path.basename(r['run'])[:8]:8}"
                   f"{res['pearson']:>10.3f}{res['spearman']:>10.3f}"
                   f"{res['sign_acc']:>9.3f}{res['sign_chance']:>9.3f}"
-                  f"{res['mae']:>9.3f}")
+                  f"{res['mae']:>9.3f}{z / nd:>8.1%}")
         if len(rows) > 1:
             for name in ("pearson", "spearman", "sign_acc", "mae"):
                 v = [x[name] for x in rows if np.isfinite(x[name])]
