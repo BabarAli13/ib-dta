@@ -48,11 +48,12 @@ the measurement rather than assumed.
 Usage
 -----
     python run_counterfactual.py --mmp results/mmp_kiba_test.csv \
-        --runs-glob "result/kiba/benchmark/fold*_additive"
+        --runs-glob "result/kiba/benchmark/fold*_h256"
 
-Run directories are ./result/<data>/<split>_<tag>, so the five KIBA
-additive folds are result/kiba/benchmark/fold0_additive and so on. Each
-must hold best.pt and config_used.json.
+Run directories are <OUTPUT_DIR>/<data>/<split>_<tag>, and the tag is the
+arm name from the launcher, NOT the decoder: run_kiba_final.py tags the
+KIBA additive arm h256 and the pooled arm pooled128. Run with no matching
+glob to have the trained runs listed.
 """
 
 import argparse
@@ -360,6 +361,8 @@ def main():
     ap.add_argument("--runs-glob", default=None,
                     help="glob for run directories, e.g. 'runs/kiba/*fold*additive'")
     ap.add_argument("--out", default="results/counterfactual.json")
+    ap.add_argument("--result-root", default="./result",
+                    help="where training runs were written (OUTPUT_DIR)")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--max-triples", type=int, default=None,
                     help="cap for a smoke test; omit for the full set")
@@ -369,9 +372,34 @@ def main():
     runs = list(args.runs)
     if args.runs_glob:
         runs += sorted(d for d in glob.glob(args.runs_glob) if os.path.isdir(d))
-    runs = [r for r in dict.fromkeys(runs)]
+    runs = [r for r in dict.fromkeys(runs) if os.path.isdir(r)]
+
+    # Arm tags are set per experiment, so the directory name is not
+    # guessable from the dataset: the KIBA additive arm is tagged h256,
+    # not "additive". Rather than fail with a glob that matched nothing,
+    # find the trained runs and say what is there.
     if not runs:
-        raise SystemExit("no run directories given; pass --runs or --runs-glob")
+        found = sorted(
+            os.path.dirname(p)
+            for p in glob.glob(os.path.join(args.result_root, "**", "best.pt"),
+                               recursive=True))
+        if not found:
+            raise SystemExit(
+                f"no run directories with a best.pt under "
+                f"{args.result_root}. Pass --result-root if the runs live "
+                "elsewhere.")
+        print(f"no run matched. Trained runs under {args.result_root}:\n")
+        for d in found:
+            done = os.path.exists(os.path.join(d, "test_metrics.json"))
+            cfgd = os.path.exists(os.path.join(d, "config_used.json"))
+            flag = "" if (done and cfgd) else "   [incomplete: " + ", ".join(
+                x for x, ok in (("no test_metrics", done),
+                                ("no config_used", cfgd)) if not ok) + "]"
+            print(f"  {d}{flag}")
+        print("\nRerun with the ones you want, e.g.\n"
+              f"  python run_counterfactual.py --mmp {args.mmp} "
+              f"--runs {' '.join(found[:5])}")
+        raise SystemExit(0)
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     mmp = pd.read_csv(args.mmp)
