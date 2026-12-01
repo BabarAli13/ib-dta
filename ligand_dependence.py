@@ -34,7 +34,11 @@ Usage
         --topn 0 10 20 40 --out results/ligand_dependence.json
 
 --topn 0 means the arm's own support, which is the only honest setting
-for the additive model and the matched budget for the pooled one.
+for the additive model. For a pooled arm it is degenerate: the map is
+dense, so "its own support" is every window and the overlap is 1.000
+against a null of 1.000. That row is printed and labelled rather than
+dropped, because its cross-target figure, two DIFFERENT proteins
+overlapping at 0.64, is the evidence that a budget is needed at all.
 """
 
 import argparse
@@ -179,14 +183,24 @@ def main():
                 by_t, n_out = collect(run_dir, csv, cfg, device,
                                       args.batches, topn)
                 r = measure(by_t, n_out)
+                # A pooled map is dense, so "its own support" is every
+                # window and the overlap is 1.000 against a null of
+                # 1.000: true, and empty. The row is kept because the
+                # cross-target figure on it (two DIFFERENT proteins
+                # overlapping) is the evidence that a budget is needed
+                # at all, but it must never be read as a measurement of
+                # ligand dependence.
+                r["degenerate"] = (arm == "pooled" and not topn)
                 r.update({"arm": arm, "run": run_dir, "topn": topn})
                 results.append(r)
+                note = "   [dense: not a measurement]" if r["degenerate"] else ""
                 print(f"  {arm:8s} {os.path.basename(run_dir):22s} "
                       f"N={topn or 'own':>4}  "
                       f"same {r['same_target_diff_ligand']:.3f} "
                       f"(null {r['same_target_null']:.3f}, "
                       f"excess {r['same_target_excess']:+.3f})  "
-                      f"cross {r['different_targets']:.3f}", flush=True)
+                      f"cross {r['different_targets']:.3f}{note}",
+                      flush=True)
 
     print(f"\n{'=' * 72}\n  Ligand dependence, mean +/- sd over runs\n{'=' * 72}")
     print(f"  {'arm':10s}{'N':>6}{'same':>9}{'null':>9}{'excess':>10}"
@@ -202,8 +216,9 @@ def main():
         nl, _ = agg("same_target_null")
         ex, exsd = agg("same_target_excess")
         cr, _ = agg("different_targets")
+        note = "  <- dense, not a measurement" if rs[0].get("degenerate") else ""
         print(f"  {arm:10s}{(topn or 'own'):>6}{s:>9.3f}{nl:>9.3f}"
-              f"{ex:>+10.3f}{cr:>9.3f}{len(rs):>6}")
+              f"{ex:>+10.3f}{cr:>9.3f}{len(rs):>6}{note}")
 
     print("\n  excess is the observed overlap less what two size-matched\n"
           "  random selections from the same protein would give, so it is\n"
