@@ -36,11 +36,11 @@ import subprocess
 import sys
 import time
 
-try:
-    from keepawake import keep_awake
-except Exception:                                    # pragma: no cover
-    def keep_awake(*_a, **_k):
-        return False
+from keepawake import keep_awake
+# BASE carries the epoch ceiling and patience every other runner uses, so
+# importing it is what keeps this queue comparable with the benchmark
+# folds rather than quietly training under a different schedule.
+from run_tune import BASE
 
 DATA = "kiba"
 SEED = "2048"
@@ -176,10 +176,15 @@ def main():
                   f"{tag} run needs about {est[tag] / 60:.0f} min. "
                   f"Stopping cleanly; rerun to continue.")
             break
+        # train_ib.py takes a single --set of flat KEY VALUE pairs; it
+        # has no --seed or --override flag, and passing them makes
+        # argparse reject the whole command.
         cmd = [sys.executable, "train_ib.py", "--cfg", CFG,
                "--data", DATA, "--split", sp, "--tag", tag,
-               "--seed", SEED, "--override", "SOLVER.PATIENCE",
-               str(args.patience), *over]
+               "--set", "RESULT.OUTPUT_DIR", args.out,
+               *BASE, *over,
+               "SOLVER.PATIENCE", str(args.patience),
+               "SOLVER.SEED", SEED]
         print(f"\n{'=' * 68}\n  {tag}  {sp}   ({i} of {len(jobs)})"
               f"\n{'=' * 68}", flush=True)
         t = time.time()
