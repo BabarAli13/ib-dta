@@ -173,7 +173,13 @@ def run_model(run_dir, split_csv, cfg, device, batches, dense_topn=None):
         # support slice and the sequence lookup both key off it. It is
         # advanced once per batch, after the yields: advancing it inside
         # the inner loop while also adding b double-counted the offset.
-        topn = dense_topn[row:row + B] if dense_topn is not None else None
+        topn = (dense_topn[row:row + B] if dense_topn is not None
+                else None)
+        if topn is not None and len(topn) < B:
+            # A constant budget is supplied as a long list; a per-complex
+            # one must cover the split. Pad from the last value rather
+            # than crash, and the caller's length check reports it.
+            topn = list(topn) + [topn[-1] if topn else 0] * (B - len(topn))
         sel = selected_residues(alpha.cpu(), alpha.shape[-1], topn)
         for b in range(B):
             n_out = max(int(lens[b]) - CROP, 1)
@@ -269,7 +275,7 @@ def summarise(df, label):
             "frac_sig": float((df.p < 0.05).mean())}
 
 
-def diagnose(run_dir, split_csv, cfg, device, batches):
+def diagnose(run_dir, split_csv, cfg, device, batches, topn=None):
     """Is the selection positional, and does it depend on the ligand?
 
     Two artefacts would explain a pocket enrichment at chance without the
@@ -289,8 +295,14 @@ def diagnose(run_dir, split_csv, cfg, device, batches):
     """
     import collections
     pos, by_target = [], collections.defaultdict(list)
+    # A dense map has every window non-zero, so its "selection" is the
+    # whole protein and the Jaccard is 1.000 by construction, which says
+    # nothing. topn reduces it to the same budget the additive model
+    # chose, and only then does the question have content: does the
+    # pooled map's top-N move when the ligand changes?
+    budget = [topn] * 4096 if topn else None
     for sel, seq, n_out in run_model(run_dir, split_csv, cfg, device,
-                                     batches):
+                                     batches, dense_topn=budget):
         sel = {j for j in sel if j < n_out}
         if not sel:
             continue
@@ -358,6 +370,11 @@ def main():
                     help="positional bias and ligand dependence of the "
                          "selection; run this before interpreting any "
                          "enrichment")
+    ap.add_argument("--topn", type=int, default=None,
+                    help="with --diagnose on a pooled run: reduce its "
+                         "dense map to this many windows per complex, so "
+                         "the Jaccard is measured at the additive model's "
+                         "budget rather than over the whole protein")
     ap.add_argument("--data", default="davis")
     ap.add_argument("--root", default="./datasets")
     ap.add_argument("--batches", type=int, default=12,
@@ -396,7 +413,7 @@ def main():
     print(f"\n  {data}/{split}   resolution {RF} residues per window")
 
     if args.diagnose:
-        diagnose(args.run, csv, cfg, device, args.batches)
+        diagnose(args.run, csv, cfg, device, args.batches, args.topn)
         return
 
     crits = (["overlap", "center"] if args.criterion == "both"
