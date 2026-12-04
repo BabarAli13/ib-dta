@@ -97,6 +97,11 @@ def measure(by_target, n_out_of, seed=0, max_targets=400, pairs_per=5,
             cross=2000):
     """Observed and null Jaccard, same target and across targets."""
     rng = random.Random(seed)
+    # The null draws its own stream. Sharing one rng made the number of
+    # null samples drawn for one pair shift which pairs were selected
+    # for the next target, so adding or changing the null silently
+    # changed the observed Jaccard it was meant to be compared against.
+    null_rng = random.Random(seed + 10007)
     same, same_null, sizes = [], [], []
     for t in [t for t, v in by_target.items() if len(v) >= 2][:max_targets]:
         v, n_out = by_target[t], n_out_of[t]
@@ -106,7 +111,8 @@ def measure(by_target, n_out_of, seed=0, max_targets=400, pairs_per=5,
             if not np.isfinite(obs):
                 continue
             same.append(obs)
-            same_null.append(null_jaccard(len(v[i]), len(v[j]), n_out, rng))
+            same_null.append(null_jaccard(len(v[i]), len(v[j]), n_out,
+                                          null_rng))
             sizes.extend((len(v[i]), len(v[j])))
 
     keys = list(by_target)
@@ -121,7 +127,8 @@ def measure(by_target, n_out_of, seed=0, max_targets=400, pairs_per=5,
             continue
         diff.append(obs)
         diff_null.append(null_jaccard(len(s1), len(s2),
-                                      max(n_out_of[t1], n_out_of[t2]), rng))
+                                      max(n_out_of[t1], n_out_of[t2]),
+                                      null_rng))
 
     def m(x):
         return float(np.mean(x)) if len(x) else float("nan")
