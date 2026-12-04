@@ -115,12 +115,16 @@ def pocket_output_indices(seq, n_out, criterion="overlap", strict=False):
     return hits, len(pocket)
 
 
-def selected_residues(alpha, n_out, topn=None):
+def selected_residues(alpha, n_out, topn=None, ranked=False):
     """Output residue indices carrying selection mass, per complex.
 
     alpha: (B, H, V, Q) or (B, V, Q). With topn, take the Q positions with
     the largest total absolute weight instead of the non-zero ones, which
     is how a dense pooled map is reduced to a matched support.
+
+    With ranked, return a list in descending score order rather than a
+    set. Nested budgets are then prefixes of one list, so a sweep over
+    several top-N values costs one forward pass instead of one per N.
     """
     a = alpha if alpha.dim() == 4 else alpha.unsqueeze(1)
     # Sum |weight| over heads and atoms, leaving one score per residue.
@@ -132,17 +136,24 @@ def selected_residues(alpha, n_out, topn=None):
             # No matched budget for this complex: fall back to the
             # non-zero set rather than guessing a budget, and let the
             # caller's length check surface the mismatch.
-            out.append(set(torch.nonzero(row > 0).flatten().tolist()))
+            nz = torch.nonzero(row > 0).flatten()
+            if ranked:
+                order = nz[torch.argsort(row[nz], descending=True)]
+                out.append(order.tolist())
+            else:
+                out.append(set(nz.tolist()))
         else:
             k = min(int(topn[b]), int((row > 0).sum()), n_out)
             if k <= 0:
-                out.append(set())
+                out.append([] if ranked else set())
             else:
-                out.append(set(row.topk(k).indices.tolist()))
+                idx = row.topk(k).indices
+                out.append(idx.tolist() if ranked else set(idx.tolist()))
     return out
 
 
-def run_model(run_dir, split_csv, cfg, device, batches, dense_topn=None):
+def run_model(run_dir, split_csv, cfg, device, batches, dense_topn=None,
+              ranked=False):
     """Yield (selected residue set, sequence, n_out) per complex."""
     model = IBDTA(cfg).to(device)
     model.load_state_dict(torch.load(os.path.join(run_dir, "best.pt"),
@@ -180,7 +191,8 @@ def run_model(run_dir, split_csv, cfg, device, batches, dense_topn=None):
             # one must cover the split. Pad from the last value rather
             # than crash, and the caller's length check reports it.
             topn = list(topn) + [topn[-1] if topn else 0] * (B - len(topn))
-        sel = selected_residues(alpha.cpu(), alpha.shape[-1], topn)
+        sel = selected_residues(alpha.cpu(), alpha.shape[-1], topn,
+                                ranked=ranked)
         for b in range(B):
             n_out = max(int(lens[b]) - CROP, 1)
             yield sel[b], seqs[row + b], n_out
