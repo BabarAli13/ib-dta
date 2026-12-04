@@ -325,8 +325,17 @@ distribution are not comparable.
 | enrichment, window touches pocket | 1.57 | **1.92** | 0.96 | **1.44** |
 | enrichment, window centre in pocket | 1.13 | **2.13** | 0.89 | — |
 | ceiling | 5.70 | 5.70 | 5.07 | 5.07 |
-| Jaccard, same target, different ligand | **0.32** | 0.92 | **0.51** | 0.92 |
-| Jaccard, different targets | 0.007 | 0.009 | 0.019 | 0.026 |
+| Jaccard, same target, different ligand | **0.32** | 0.92 | **0.52 ± .017** | 0.90 ± .073 |
+| size-matched null | — | — | 0.025 | 0.038 |
+| excess over null | — | — | **+0.497** | +0.858 |
+| Jaccard, different targets | 0.007 | 0.009 | 0.019 | 0.029 |
+
+<sub>KIBA Jaccard rows are means ± s.d. over all five folds on the whole
+test split, pooled at N=40; Davis rows are still fold 0. The null is the
+overlap two size-matched random selections from the same protein would
+show, so the excess is the part not explained by one arm selecting more
+windows. The contrast is flat across budgets: pooled excess runs +0.841,
++0.855, +0.858 at N = 10, 20, 40.</sub>
 
 <sub>Random-order selection returns 1.00× in every cell, which is the
 check that the chance level is computed correctly.</sub>
@@ -335,16 +344,17 @@ check that the chance level is computed correctly.</sub>
 because it is the result a reader would most want hidden, and because the
 explanation is the more interesting finding.
 
-**It achieves that by ignoring the ligand.** Its top-N windows are 0.92
-Jaccard-identical for two different compounds against the same target, on
-both datasets; ours are 0.32 and 0.51. Both are target-specific at
-0.01–0.03 across targets, and neither is positionally collapsed: selected
-windows are spread over sequence position to within 0.089–0.113 of the
-0.100 a uniform selection would give. So the pooled attention map is a
-static, protein-only pocket prior. It scores well on the field's standard
-validation precisely because it has stopped being a function of the pair,
-and a map that barely moves when the drug changes cannot explain a
-specific drug–target prediction, whatever it overlaps.
+**It achieves that by ignoring the ligand.** Over all five KIBA folds its
+top-N windows are 0.90 ± .073 Jaccard-identical for two different
+compounds against the same target, against 0.52 ± .017 for ours. Jaccard
+rises with set size, so the excess over a size-matched random null is the
+honest figure: +0.858 pooled against +0.497 additive, flat from N=10 to
+N=40. Both arms are target-specific at 0.007–0.029 across targets, and
+neither is positionally collapsed. So the pooled attention map is close
+to a static, protein-only pocket prior. It scores well on the field's
+standard validation precisely because it has largely stopped being a
+function of the pair, and a map that barely moves when the drug changes
+cannot explain a specific drug–target prediction, whatever it overlaps.
 
 This is the empirical counterpart to the non-identifiability
 construction. That says a pooled map cannot be read as an explanation;
