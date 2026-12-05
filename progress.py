@@ -1,0 +1,215 @@
+"""What is training right now, how far along, and is it still alive?
+
+    python progress.py
+    python progress.py --watch
+    python progress.py --filter kiba
+
+Open a fresh terminal and run it; nothing needs to have been started from
+this window. It reads the run directories under --root, so it works while
+a job is running, after it has finished, and after a reboot.
+
+Why it reads last.pt
+--------------------
+history.csv is written when a run ends, so during a run it does not
+exist. The live record is last.pt, which train_ib.py rewrites after every
+epoch with the epoch number and the full history. That write is atomic (a
+temp file, fsync, then rename), so reading it while training continues is
+safe.
+
+The column that matters most is AGE: how long since last.pt was last
+written. Compared against the mean epoch time it answers the question
+this project has had to ask too often, which is whether a run is working
+or has quietly stopped. A machine that has lost power, suspended its GPU
+or been killed leaves a run that looks exactly like a running one to
+every other check.
+"""
+
+import argparse
+import glob
+import json
+import math
+import os
+import time
+
+import torch
+
+
+def _fmt(seconds):
+    if seconds is None or not math.isfinite(seconds):
+        return "--"
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}"
+    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+
+
+def _load(path):
+    """last.pt, tolerating a concurrent atomic rename."""
+    for attempt in range(3):
+        try:
+            try:
+                return torch.load(path, map_location="cpu", weights_only=False)
+            except TypeError:
+                # Older torch has no weights_only parameter.
+                return torch.load(path, map_location="cpu")
+        except Exception:
+            if attempt == 2:
+                return None
+            time.sleep(0.4)
+    return None
+
+
+def read_run(run_dir):
+    """Everything known about one run directory, finished or in flight."""
+    r = {"dir": run_dir, "state": "pending", "epoch": None, "max_epoch": None,
+         "best": None, "best_epoch": None, "age": None, "epoch_secs": None,
+         "test": None, "support": None}
+
+    done = os.path.join(run_dir, "test_metrics.json")
+    if os.path.exists(done):
+        try:
+            m = json.load(open(done))
+            r["state"] = "done"
+            r["test"] = m.get("mse")
+            r["support"] = m.get("support")
+        except Exception:
+            pass
+
+    cfgp = os.path.join(run_dir, "config_used.json")
+    if os.path.exists(cfgp):
+        try:
+            cfg = json.load(open(cfgp))
+            r["max_epoch"] = cfg.get("SOLVER", {}).get("MAX_EPOCH") \
+                if isinstance(cfg.get("SOLVER"), dict) \
+                else cfg.get("SOLVER.MAX_EPOCH")
+        except Exception:
+            pass
+
+    last = os.path.join(run_dir, "last.pt")
+    if not os.path.exists(last):
+        return r
+    r["age"] = time.time() - os.path.getmtime(last)
+    ck = _load(last)
+    if ck is None:
+        r["state"] = "unreadable" if r["state"] == "pending" else r["state"]
+        return r
+
+    r["epoch"] = ck.get("epoch")
+    hist = ck.get("history") or []
+    best = ck.get("best") or {}
+    r["best_epoch"] = best.get("epoch")
+    score = best.get("score")
+    # The selection score is stored negated for regression, so that one
+    # comparison direction serves both tasks. Undo it for display rather
+    # than printing a negative MSE.
+    if isinstance(score, (int, float)) and math.isfinite(score):
+        r["best"] = -score if score <= 0 else score
+    if len(hist) >= 2:
+        secs = [h.get("secs") for h in hist if isinstance(h.get("secs"), (int, float))]
+        if secs:
+            r["epoch_secs"] = sum(secs[-5:]) / len(secs[-5:])
+    if r["state"] != "done":
+        r["state"] = "running"
+    return r
+
+
+def bar(done, total, width=18):
+    if not total or not done:
+        return "." * width
+    f = max(0.0, min(1.0, done / total))
+    n = int(round(f * width))
+    return "#" * n + "." * (width - n)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", default="./result")
+    ap.add_argument("--filter", default=None,
+                    help="only directories whose path contains this")
+    ap.add_argument("--watch", action="store_true",
+                    help="refresh until interrupted")
+    ap.add_argument("--every", type=int, default=60, help="--watch seconds")
+    args = ap.parse_args()
+
+    while True:
+        dirs = sorted({os.path.dirname(p) for p in
+                       glob.glob(os.path.join(args.root, "**", "last.pt"),
+                                 recursive=True)}
+                      | {os.path.dirname(p) for p in
+                         glob.glob(os.path.join(args.root, "**",
+                                                "test_metrics.json"),
+                                   recursive=True)})
+        if args.filter:
+            dirs = [d for d in dirs if args.filter in d.replace("\\", "/")]
+
+        if args.watch:
+            os.system("cls" if os.name == "nt" else "clear")
+        print(f"  {time.strftime('%H:%M:%S')}   {len(dirs)} run(s) under "
+              f"{args.root}" + (f"  filter={args.filter}" if args.filter else ""))
+
+        if not dirs:
+            print(f"\n  Nothing found. Either no run has written a "
+                  f"checkpoint yet,\n  or they are under a different "
+                  f"--root than {args.root}.")
+            if not args.watch:
+                return
+            time.sleep(args.every)
+            continue
+
+        runs = [read_run(d) for d in dirs]
+        live = [r for r in runs if r["state"] == "running"]
+
+        print(f"\n  {'run':<34}{'state':<9}{'epoch':>12}{'progress':>20}"
+              f"{'best val':>10}{'age':>7}{'ETA':>8}")
+        for r in runs:
+            name = r["dir"].replace("\\", "/")
+            for pre in (args.root.replace("\\", "/").rstrip("/") + "/",):
+                if name.startswith(pre):
+                    name = name[len(pre):]
+            ep, mx = r["epoch"], r["max_epoch"]
+            eta = None
+            if r["state"] == "running" and ep and mx and r["epoch_secs"]:
+                eta = (mx - ep) * r["epoch_secs"]
+            epoch_col = f"{ep}/{mx}" if ep else "--"
+            best_col = "--" if r["best"] is None else f"{r['best']:.4f}"
+            print(f"  {name[:33]:<34}{r['state']:<9}{epoch_col:>12}"
+                  f"{bar(ep, mx):>20}{best_col:>10}"
+                  f"{_fmt(r['age']):>7}{_fmt(eta):>8}")
+
+        for r in runs:
+            if r["state"] == "done" and r["test"] is not None:
+                print(f"    finished: {os.path.basename(r['dir'])}  "
+                      f"test MSE {r['test']:.4f}"
+                      + (f"  support {r['support']:.1f}"
+                         if isinstance(r["support"], (int, float)) else ""))
+
+        # Health, not just position. An epoch that should take minutes and
+        # has taken an hour is the failure this project keeps hitting, and
+        # it is invisible to a check that only reports the epoch number.
+        print()
+        if not live:
+            print("  Nothing is training right now.")
+        for r in live:
+            age, es = r["age"], r["epoch_secs"]
+            name = os.path.basename(r["dir"])
+            if es and age > max(4 * es, 1800):
+                print(f"  STALLED? {name}: last epoch wrote {_fmt(age)} ago, "
+                      f"but epochs take about {_fmt(es)}.")
+                print(f"           Check the training window, `nvidia-smi`, "
+                      f"and Event Viewer for an unexpected shutdown.")
+            elif age > 5400:
+                print(f"  STALLED? {name}: nothing written for {_fmt(age)}.")
+            else:
+                print(f"  {name}: alive, last epoch {_fmt(age)} ago"
+                      + (f", about {_fmt(es)} per epoch" if es else ""))
+
+        if not args.watch:
+            return
+        time.sleep(args.every)
+
+
+if __name__ == "__main__":
+    main()
