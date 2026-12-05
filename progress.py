@@ -61,7 +61,35 @@ def _load(path):
     return None
 
 
-def read_run(run_dir):
+def _max_epoch(run_dir, fallback_cfg=None):
+    """The epoch ceiling this run is working towards.
+
+    config_used.json is written when a run ENDS, so an in-flight run has
+    none and this is exactly when the number is wanted. Fall back to the
+    configuration file the launcher passes, which carries the same
+    SOLVER.MAX_EPOCH the run was started with.
+    """
+    for path, nested in ((os.path.join(run_dir, "config_used.json"), True),
+                         (fallback_cfg, False)):
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            if path.endswith((".yaml", ".yml")):
+                import yaml
+                cfg = yaml.safe_load(open(path))
+            else:
+                cfg = json.load(open(path))
+            solver = cfg.get("SOLVER")
+            if isinstance(solver, dict) and solver.get("MAX_EPOCH"):
+                return int(solver["MAX_EPOCH"])
+            if cfg.get("SOLVER.MAX_EPOCH"):
+                return int(cfg["SOLVER.MAX_EPOCH"])
+        except Exception:
+            continue
+    return None
+
+
+def read_run(run_dir, fallback_cfg=None):
     """Everything known about one run directory, finished or in flight."""
     r = {"dir": run_dir, "state": "pending", "epoch": None, "max_epoch": None,
          "best": None, "best_epoch": None, "age": None, "epoch_secs": None,
@@ -74,16 +102,29 @@ def read_run(run_dir):
             r["state"] = "done"
             r["test"] = m.get("mse")
             r["support"] = m.get("support")
+            r["age"] = time.time() - os.path.getmtime(done)
         except Exception:
             pass
 
-    cfgp = os.path.join(run_dir, "config_used.json")
-    if os.path.exists(cfgp):
+    r["max_epoch"] = _max_epoch(run_dir, fallback_cfg)
+
+    # A finished run deletes last.pt, so its epoch count and best score
+    # come from history.csv instead. Without this every completed run
+    # printed as a row of dashes, which is how this check managed to
+    # show thirty-one finished runs and tell us nothing about any.
+    hist_csv = os.path.join(run_dir, "history.csv")
+    if r["state"] == "done" and os.path.exists(hist_csv):
         try:
-            cfg = json.load(open(cfgp))
-            r["max_epoch"] = cfg.get("SOLVER", {}).get("MAX_EPOCH") \
-                if isinstance(cfg.get("SOLVER"), dict) \
-                else cfg.get("SOLVER.MAX_EPOCH")
+            import csv
+            with open(hist_csv, newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            if rows:
+                r["epoch"] = int(float(rows[-1]["epoch"]))
+                vals = [float(x["val_mse"]) for x in rows
+                        if x.get("val_mse") not in (None, "")]
+                if vals:
+                    r["best"] = min(vals)
+                    r["best_epoch"] = 1 + vals.index(min(vals))
         except Exception:
             pass
 
@@ -132,6 +173,9 @@ def main():
     ap.add_argument("--watch", action="store_true",
                     help="refresh until interrupted")
     ap.add_argument("--every", type=int, default=60, help="--watch seconds")
+    ap.add_argument("--cfg", default="configs/IBDTA.yaml",
+                    help="where to read SOLVER.MAX_EPOCH for a run that "
+                         "has not written config_used.json yet")
     args = ap.parse_args()
 
     while True:
@@ -159,7 +203,7 @@ def main():
             time.sleep(args.every)
             continue
 
-        runs = [read_run(d) for d in dirs]
+        runs = [read_run(d, args.cfg) for d in dirs]
         live = [r for r in runs if r["state"] == "running"]
 
         print(f"\n  {'run':<34}{'state':<9}{'epoch':>12}{'progress':>20}"
@@ -179,12 +223,19 @@ def main():
                   f"{bar(ep, mx):>20}{best_col:>10}"
                   f"{_fmt(r['age']):>7}{_fmt(eta):>8}")
 
-        for r in runs:
-            if r["state"] == "done" and r["test"] is not None:
-                print(f"    finished: {os.path.basename(r['dir'])}  "
-                      f"test MSE {r['test']:.4f}"
-                      + (f"  support {r['support']:.1f}"
-                         if isinstance(r["support"], (int, float)) else ""))
+        fin = [r for r in runs if r["state"] == "done" and r["test"] is not None]
+        if fin:
+            # Named by dataset and split, not basename: fold0_h256 exists
+            # under both davis and kiba and the two were indistinguishable.
+            print(f"\n  finished runs, best test MSE")
+            for r in sorted(fin, key=lambda x: x["dir"]):
+                name = r["dir"].replace("\\", "/")
+                pre = args.root.replace("\\", "/").rstrip("/") + "/"
+                if name.startswith(pre):
+                    name = name[len(pre):]
+                sup = (f"{r['support']:>10.1f}"
+                       if isinstance(r["support"], (int, float)) else f"{'--':>10}")
+                print(f"    {name[:40]:<42}{r['test']:>8.4f}{sup}")
 
         # Health, not just position. An epoch that should take minutes and
         # has taken an hour is the failure this project keeps hitting, and
