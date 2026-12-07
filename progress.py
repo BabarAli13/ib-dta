@@ -42,7 +42,10 @@ def _fmt(seconds):
         return f"{seconds}s"
     if seconds < 3600:
         return f"{seconds // 60}m{seconds % 60:02d}"
-    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+    if seconds < 48 * 3600:
+        return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+    # Past two days the hours stop being readable: 742h59m is a month.
+    return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
 def _load(path):
@@ -69,6 +72,11 @@ def _max_epoch(run_dir, fallback_cfg=None):
     configuration file the launcher passes, which carries the same
     SOLVER.MAX_EPOCH the run was started with.
     """
+    # The config file is a LAST resort and can disagree with the run: the
+    # shipped yaml says MAX_EPOCH 50 while the launchers override it to
+    # 250, so a bar drawn from the file reads 22/50 for a run heading to
+    # 250. train_ib.py now writes config_used.json before the first
+    # epoch, so this fallback only matters for runs started before that.
     for path, nested in ((os.path.join(run_dir, "config_used.json"), True),
                          (fallback_cfg, False)):
         if not path or not os.path.exists(path):
@@ -170,6 +178,8 @@ def main():
     ap.add_argument("--root", default="./result")
     ap.add_argument("--filter", default=None,
                     help="only directories whose path contains this")
+    ap.add_argument("--active", action="store_true",
+                    help="hide finished runs, show only what is in flight")
     ap.add_argument("--watch", action="store_true",
                     help="refresh until interrupted")
     ap.add_argument("--every", type=int, default=60, help="--watch seconds")
@@ -205,9 +215,11 @@ def main():
 
         runs = [read_run(d, args.cfg) for d in dirs]
         live = [r for r in runs if r["state"] == "running"]
+        if args.active:
+            runs = [r for r in runs if r["state"] != "done"]
 
-        print(f"\n  {'run':<34}{'state':<9}{'epoch':>12}{'progress':>20}"
-              f"{'best val':>10}{'age':>7}{'ETA':>8}")
+        print(f"\n  {'run':<38}{'state':<9}{'epoch':>10}{'progress':>20}"
+              f"{'best val':>11}{'age':>10}{'ETA':>9}")
         for r in runs:
             name = r["dir"].replace("\\", "/")
             for pre in (args.root.replace("\\", "/").rstrip("/") + "/",):
@@ -219,9 +231,9 @@ def main():
                 eta = (mx - ep) * r["epoch_secs"]
             epoch_col = f"{ep}/{mx}" if ep else "--"
             best_col = "--" if r["best"] is None else f"{r['best']:.4f}"
-            print(f"  {name[:33]:<34}{r['state']:<9}{epoch_col:>12}"
-                  f"{bar(ep, mx):>20}{best_col:>10}"
-                  f"{_fmt(r['age']):>7}{_fmt(eta):>8}")
+            print(f"  {name[:37]:<38}{r['state']:<9}{epoch_col:>10}"
+                  f"{bar(ep, mx):>20}{best_col:>11}"
+                  f"{_fmt(r['age']):>10}{_fmt(eta):>9}")
 
         fin = [r for r in runs if r["state"] == "done" and r["test"] is not None]
         if fin:

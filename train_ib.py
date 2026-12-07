@@ -185,6 +185,17 @@ def main():
     out_dir = os.path.join(cfg["RESULT"]["OUTPUT_DIR"], args.data, tag)
     os.makedirs(out_dir, exist_ok=True)
 
+    # Write the effective configuration BEFORE training, not only after.
+    # It is the only record of what the overrides resolved to, and every
+    # tool that reads a run needs it most while the run is unfinished:
+    # progress.py cannot know the epoch ceiling (the file says 50, BASE
+    # overrides it to 250), and run_counterfactual.py and
+    # ligand_dependence.py cannot rebuild the model at the right width.
+    # Written once here and rewritten at the end, so an interrupted or
+    # still-running directory is as readable as a finished one.
+    with open(os.path.join(out_dir, "config_used.json"), "w") as f:
+        json.dump(cfg, f, indent=2)
+
     best = {"score": -np.inf, "epoch": -1}
     history = []
     start_epoch = 1
