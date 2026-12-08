@@ -36,6 +36,71 @@ import subprocess
 import sys
 import time
 
+LOCK = ".queue.lock"
+
+
+def _alive(pid):
+    """Is this pid still running? Windows and POSIX."""
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                stderr=subprocess.DEVNULL, text=True)
+            return str(pid) in out
+        except Exception:
+            return True          # cannot tell: assume alive, refuse to run
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return True
+    return True
+
+
+def take_lock():
+    """Refuse to run a second copy of this queue.
+
+    A boot-time scheduled task and a hand-started run are now both
+    normal, so two of them meeting is a matter of time. They would train
+    the same directory and overwrite each other's last.pt, and the damage
+    looks exactly like a corrupted checkpoint: resumable, loadable, and
+    carrying weights from neither run. That already cost this project one
+    KIBA fold.
+
+    A lock whose owner has died is taken over, because the common case
+    here is a power cut, which leaves the file behind with no process.
+    """
+    if os.path.exists(LOCK):
+        try:
+            info = json.load(open(LOCK))
+            pid, started = int(info["pid"]), info.get("started", "?")
+        except Exception:
+            pid, started = None, "?"
+        if pid and _alive(pid):
+            print(f"  Another queue is already running: pid {pid}, started "
+                  f"{started}.\n  Watch it with `python progress.py "
+                  f"--active` instead of starting a second one.\n  If you "
+                  f"are certain it is dead, delete {LOCK} and rerun.")
+            return False
+        print(f"  Taking over a stale lock from pid {pid} (not running).")
+    with open(LOCK, "w") as f:
+        json.dump({"pid": os.getpid(),
+                   "started": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+    return True
+
+
+def drop_lock():
+    try:
+        if os.path.exists(LOCK):
+            info = json.load(open(LOCK))
+            if int(info.get("pid", -1)) == os.getpid():
+                os.remove(LOCK)
+    except Exception:
+        pass
+
 from keepawake import keep_awake
 # BASE carries the epoch ceiling and patience every other runner uses, so
 # importing it is what keeps this queue comparable with the benchmark
@@ -145,6 +210,8 @@ def main():
                 f"  python splits.py --csv datasets/{DATA}/full.csv "
                 f"--out datasets/{DATA}")
 
+    if not take_lock():
+        return
     keep_awake()
     jobs = [(sp, tag, over) for sp in splits for tag, over in arms
             if not is_done(args.out, sp, tag)]
@@ -203,4 +270,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        drop_lock()

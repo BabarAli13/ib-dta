@@ -12,3 +12,4 @@ result_cls/
 # *_local.cmd and points its task at that, instead of editing the tracked
 # file and dirtying the working tree before every pull.
 *_local.cmd
+.queue.lock
