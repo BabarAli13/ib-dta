@@ -293,12 +293,29 @@ seed alone; ours by 1.06.
 
 **This reverses the Davis finding and the reversal is the point.** Across
 folds, Davis spans 0.0866 MSE for the additive arm against 0.0169 for the
-pooled one; KIBA spans 0.0166 additive against 0.5699 pooled. The
-bottleneck behaves like a regulariser: a constraint that costs accuracy
-and stability when data is scarce and supplies both when it is not.
-Earlier revisions of this file said IB-DTA is "five times less stable"
-full stop. That was true of Davis and false of KIBA, and the claim is now
-stated per dataset.
+pooled one; KIBA spans 0.0166 additive against 0.5699 pooled. So the
+bottleneck is the more stable arm once the data is large enough, and the
+less stable arm when it is not. Earlier revisions of this file said
+IB-DTA is "five times less stable" full stop. That was true of Davis and
+false of KIBA, and the claim is now stated per dataset.
+
+**It does not extend to unseen chemistry.** We predicted the bottleneck
+would act as a regulariser and pay off most where the chemistry is held
+out. It does not. On KIBA cold-drug:
+
+| | additive | pooled |
+|---|---|---|
+| five-fold benchmark mean | 0.2308 | 0.3301 |
+| cold-drug | **0.6176** | **0.5306** |
+| degradation | ×2.68 | ×1.61 |
+
+The pooled decoder is better on cold chemistry, absolutely and in
+relative degradation. The bottleneck helps under reseeding on a large
+dataset and hurts under distribution shift, and both are reported rather
+than generalising the favourable one. The additive support widens from
+78.9 contacts to 104.7 on the cold split, consistent with the mechanism
+spreading its mass when the chemistry is unfamiliar. The scaffold arm is
+still training.
 
 ### Does the model look at the binding site?
 
