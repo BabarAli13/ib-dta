@@ -64,8 +64,8 @@ def _load(path):
     return None
 
 
-def _max_epoch(run_dir, fallback_cfg=None):
-    """The epoch ceiling this run is working towards.
+def _solver(run_dir, fallback_cfg=None, key="MAX_EPOCH"):
+    """A SOLVER value for this run.
 
     config_used.json is written when a run ENDS, so an in-flight run has
     none and this is exactly when the number is wanted. Fall back to the
@@ -88,10 +88,10 @@ def _max_epoch(run_dir, fallback_cfg=None):
             else:
                 cfg = json.load(open(path))
             solver = cfg.get("SOLVER")
-            if isinstance(solver, dict) and solver.get("MAX_EPOCH"):
-                return int(solver["MAX_EPOCH"])
-            if cfg.get("SOLVER.MAX_EPOCH"):
-                return int(cfg["SOLVER.MAX_EPOCH"])
+            if isinstance(solver, dict) and solver.get(key):
+                return int(solver[key])
+            if cfg.get(f"SOLVER.{key}"):
+                return int(cfg[f"SOLVER.{key}"])
         except Exception:
             continue
     return None
@@ -101,7 +101,8 @@ def read_run(run_dir, fallback_cfg=None):
     """Everything known about one run directory, finished or in flight."""
     r = {"dir": run_dir, "state": "pending", "epoch": None, "max_epoch": None,
          "best": None, "best_epoch": None, "age": None, "epoch_secs": None,
-         "test": None, "support": None}
+         "test": None, "support": None, "patience": None, "target": None,
+         "early": False}
 
     done = os.path.join(run_dir, "test_metrics.json")
     if os.path.exists(done):
@@ -114,7 +115,8 @@ def read_run(run_dir, fallback_cfg=None):
         except Exception:
             pass
 
-    r["max_epoch"] = _max_epoch(run_dir, fallback_cfg)
+    r["max_epoch"] = _solver(run_dir, fallback_cfg, "MAX_EPOCH")
+    r["patience"] = _solver(run_dir, fallback_cfg, "PATIENCE")
 
     # A finished run deletes last.pt, so its epoch count and best score
     # come from history.csv instead. Without this every completed run
@@ -161,6 +163,21 @@ def read_run(run_dir, fallback_cfg=None):
             r["epoch_secs"] = sum(secs[-5:]) / len(secs[-5:])
     if r["state"] != "done":
         r["state"] = "running"
+
+    # Training stops when epoch - best_epoch >= patience, and every run
+    # in this project has ended that way: between epochs 63 and 164 of a
+    # 250 ceiling. An ETA to 250 is therefore not an estimate of anything.
+    # The horizon below is the epoch the run stops at IF validation never
+    # improves again, so it is a floor that recedes by one epoch each
+    # time the best score does improve. Marked with * for that reason.
+    if r["best_epoch"] and r["patience"]:
+        stop = r["best_epoch"] + r["patience"]
+        if r["max_epoch"] and stop < r["max_epoch"]:
+            r["target"], r["early"] = stop, True
+        else:
+            r["target"] = r["max_epoch"]
+    else:
+        r["target"] = r["max_epoch"]
     return r
 
 
@@ -225,11 +242,11 @@ def main():
             for pre in (args.root.replace("\\", "/").rstrip("/") + "/",):
                 if name.startswith(pre):
                     name = name[len(pre):]
-            ep, mx = r["epoch"], r["max_epoch"]
+            ep, mx = r["epoch"], r["target"] or r["max_epoch"]
             eta = None
             if r["state"] == "running" and ep and mx and r["epoch_secs"]:
-                eta = (mx - ep) * r["epoch_secs"]
-            epoch_col = f"{ep}/{mx}" if ep else "--"
+                eta = max(0, (mx - ep)) * r["epoch_secs"]
+            epoch_col = (f"{ep}/{mx}" + ("*" if r["early"] else "")) if ep else "--"
             best_col = "--" if r["best"] is None else f"{r['best']:.4f}"
             print(f"  {name[:37]:<38}{r['state']:<9}{epoch_col:>10}"
                   f"{bar(ep, mx):>20}{best_col:>11}"
@@ -253,6 +270,11 @@ def main():
         # has taken an hour is the failure this project keeps hitting, and
         # it is invisible to a check that only reports the epoch number.
         print()
+        if any(r["early"] for r in runs if r["state"] == "running"):
+            print("  * stops here if validation does not improve again; the"
+                  " horizon moves out\n    by one epoch each time it does."
+                  " Every finished run in this project\n    early-stopped"
+                  " well before its ceiling.")
         if not live:
             print("  Nothing is training right now.")
         for r in live:
