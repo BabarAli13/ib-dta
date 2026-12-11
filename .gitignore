@@ -13,3 +13,4 @@ result_cls/
 # file and dirtying the working tree before every pull.
 *_local.cmd
 .queue.lock
+.queue_dense.lock
