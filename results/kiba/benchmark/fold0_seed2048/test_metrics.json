@@ -1,0 +1,21 @@
+{
+  "mse": 0.2641802728176117,
+  "rmse": 0.5139847009567616,
+  "ci": 0.8123947501755722,
+  "r2": 0.6113072346323487,
+  "pearson": 0.7874491243881955,
+  "spearman": 0.7686355169457388,
+  "support": 127.68182373046875,
+  "afs": 0.7564595832126148,
+  "polarity": 1.0,
+  "exact_ok": true,
+  "max_residual": 1.430511474609375e-06,
+  "relative_residual": 1.1487791654525017e-07,
+  "best_epoch": 48,
+  "data": "kiba",
+  "split": "benchmark/fold0",
+  "selection": "entmax",
+  "budget_k": 32,
+  "adaptive": true,
+  "params": 424579
+}
