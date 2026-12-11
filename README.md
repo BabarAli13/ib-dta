@@ -303,19 +303,48 @@ false of KIBA, and the claim is now stated per dataset.
 would act as a regulariser and pay off most where the chemistry is held
 out. It does not. On KIBA cold-drug:
 
-| | additive | pooled |
-|---|---|---|
-| five-fold benchmark mean | 0.2308 | 0.3301 |
-| cold-drug | **0.6176** | **0.5306** |
-| degradation | ×2.68 | ×1.61 |
+| regime | decode | MSE | trim 1% | median \|e\| | CI | predicted range | out |
+|---|---|---|---|---|---|---|---|
+| cold-drug | additive | 0.618 | 0.473 | 0.294 | 0.738 | [9.28, 17.68] | 1 |
+| cold-drug | pooled | **0.531** | **0.392** | **0.263** | **0.758** | [−1.07, 20.94] | 2 |
+| scaffold | additive | **0.651** | 0.539 | 0.336 | 0.681 | [9.31, 14.98] | **0** |
+| scaffold | pooled | 2856 | **0.538** | **0.287** | **0.698** | [−36.2, 2241] | 91 |
 
-The pooled decoder is better on cold chemistry, absolutely and in
-relative degradation. The bottleneck helps under reseeding on a large
-dataset and hurts under distribution shift, and both are reported rather
-than generalising the favourable one. The additive support widens from
-78.9 contacts to 104.7 on the cold split, consistent with the mechanism
-spreading its mass when the chemistry is unfamiliar. The scaffold arm is
-still training.
+<sub>Labels span [0.00, 16.40] on cold-drug and [8.10, 17.20] on
+scaffold. "trim 1%" discards the worst 1% of squared errors; "out" counts
+predictions outside the label range. Benchmark means for reference:
+additive 0.2308, pooled 0.3301.</sub>
+
+**On cold-drug the pooled decoder simply wins**, on every column
+including trimmed MSE, so its advantage is real and not an artefact of a
+few outliers. We predicted the bottleneck would act as a regulariser and
+pay off most where chemistry is held out. It does not. The bottleneck
+helps under reseeding on a large dataset and hurts under distribution
+shift, and both directions are reported.
+
+**On scaffold the 2856 is not a broken model.** CI 0.698 is slightly
+better than ours, median error 0.287 beats our 0.336, and the two are
+indistinguishable at 0.538 vs 0.539 once the worst 1% of squared errors
+is dropped. About 100 predictions, 0.42% of the split, hold essentially
+all of it, the worst off by 2228 pKd.
+
+**What differs is the size of the excursion, not its presence.** The
+additive arm leaves the label range once in 47,302 predictions across
+both regimes, by 1.28 pKd, with predicted ranges spanning 5.7 and 8.4
+pKd. The pooled arm leaves it 93 times, by up to 2224 pKd, spanning 22
+and 2277. That follows from the decode: `y = bias + Σ α·g(h_i,h_j)` with
+α on the simplex, so the output is a convex combination of per-contact
+scores and lies in their hull whatever the support holds — enlarging the
+support cannot inflate it. The bound is the range of `g`, which is
+learned and need not match the labels, so small excursions stay possible;
+leaving the scale does not. The pooled decoder puts its MLP *after*
+pooling, where nothing bounds it.
+
+The additive support widens from 78.9 contacts to 104.7 and then 140.9 as
+the shift grows, consistent with the mechanism spreading its mass when
+the chemistry is unfamiliar. Exactness and faithfulness are unaffected by
+any of it: AFS +0.7544 and residual 1.4e-06 under scaffold shift, the
+same as in distribution.
 
 ### Does the model look at the binding site?
 
