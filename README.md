@@ -27,8 +27,27 @@ result: the exact attribution does not predict the effect of a
 substituent swap, at sign accuracy 0.114 against 0.523 chance and 0.541
 where the support contains the edited atoms, while the model's own
 predictions of the same quantity reach 0.675. Exactness is necessary but
-not sufficient for actionability. MGraphDTA and NHGNN-DTA are still
-quoted rather than retrained, which is the largest remaining gap.
+not sufficient for actionability.
+
+**KIBA cold-start is done**, both regimes and both arms, and it killed a
+prediction of ours: the bottleneck does *not* act as a regulariser on
+unseen chemistry. It also turned up the one accuracy-adjacent advantage
+of the additive decode we have measured, a bounded output range.
+
+**Running now:** the dense-softmax additive arm
+(`run_dense_additive.py`), which is the control for the counterfactual
+result. It keeps the additive decode, so exactness and Shapley
+equivalence hold identically, and removes sparsity, so every atom carries
+non-zero attribution and the "your support never looked at the
+substituent" objection cannot be made. If it also fails the
+counterfactual test the claim is about exact attribution in general; if
+it passes, the claim narrows to sparse bottlenecks.
+
+**Still open:** MGraphDTA and NHGNN-DTA are quoted rather than retrained,
+so the Davis gap to the top of the table is an upper bound across
+protocols rather than a difference on shared rows. Replacing the ligand
+encoder is the experiment that would change the paper's accuracy
+standing.
 
 Every number in this file is measured at full scale. Nothing here is a
 demonstration run.
@@ -704,7 +723,11 @@ install in seconds.
 | `validate_biology.py` | Pocket enrichment and ligand-dependence (Jaccard) for both decoders, with matched support and a positional-bias diagnostic |
 | `run_kiba_final.py` | The two arms over KIBA's canonical folds, interleaved by fold so stopping leaves matched pairs |
 | `run_kiba_splits.py` | KIBA cold-drug and scaffold for both arms, with degradation against each arm's own benchmark mean |
+| `run_dense_additive.py` | Dense softmax with the additive decode: exactness without sparsity, the control for the counterfactual result |
 | `ligand_dependence.py` | Jaccard overlap across folds and budgets against a size-matched random null, which separates "selects the same windows" from "selects more windows" |
+| `compare_jaccard.py` | Hands one model's selections to two sampling procedures plus an exhaustive referee, for when two scripts disagree about the same checkpoint |
+| `residual_profile.py` | Where a catastrophic MSE comes from: residual percentiles, the share of squared error held by the worst k predictions, and how far predictions fall outside the labels |
+| `progress.py` | What is training, how far along, and whether it is still alive. Reads `last.pt`, so it works from a fresh terminal and after a reboot |
 | `test_ib.py` | Property tests |
 | `verify_numpy.py` | Independent NumPy cross-check of the core maths |
 | `verify_theory.py` | Propositions 1–9: exactness, Shapley identity, marginals, composition |
@@ -946,6 +969,56 @@ If published interpretable DTA models score AFS near zero, that is a result
 whether or not IB-DTA wins on accuracy.
 
 ---
+
+## Running unattended
+
+Training here survives power cuts rather than avoiding them. Three pieces
+make that work, and they were all added after losing days to the
+alternative.
+
+**Resume is the default.** `train_ib.py` writes `last.pt` after every
+epoch (temp file, fsync, rename) and keeps the previous epoch's copy as
+`last.prev.pt`. A queue restarted after a cut loses the epoch that was in
+flight, not the run. `config_used.json` is written *before* the first
+epoch as well as after the last, so an interrupted run can still be
+rebuilt at the right width.
+
+**One instance only.** Each queue takes a lock file carrying its pid. A
+second start finds a live owner and exits pointing at `progress.py`; a
+stale lock left by a power cut is taken over after checking the pid is
+dead. Two queues training one directory produces a checkpoint that
+exists, loads and resumes while carrying weights from neither run, which
+cost this project a KIBA fold before the lock existed.
+
+**Restart at boot.** A Windows scheduled task running as SYSTEM with
+`/sc onstart` starts the queue with nobody logged in:
+
+```
+schtasks /create /tn IBDTA_resume /tr "cmd /c cd /d D:\LAB\ib-dta && \"C:\path\to\python.exe\" run_dense_additive.py --folds 0 1 >> D:\LAB\ib-dta\queue_log.txt 2>&1" /sc onstart /delay 0003:00 /ru SYSTEM /rl HIGHEST /f
+```
+
+Use the **absolute** interpreter path. A per-user Python under
+`C:\Users\<name>\AppData\...` is not on SYSTEM's PATH, so bare
+`python` fails instantly and the task leaves nothing but
+`'python' is not recognized` in the log. Check `Power Management` in
+`schtasks /query /v`: the default refuses to start on battery, and a UPS
+with a USB cable makes Windows think the machine is on one.
+
+Watch it from any terminal:
+
+```
+python progress.py --active        # epoch, bar, best val, age, ETA
+python progress.py --active --watch
+powershell -Command "Get-Content queue_log.txt -Tail 15"
+```
+
+The column that matters is **age**, the time since `last.pt` was written,
+checked against the mean epoch time. A run whose machine lost power looks
+identical to a healthy one by every other measure: the directory is
+there, the checkpoint loads, the epoch number is plausible. Only the
+clock gives it away. Note the ETA targets the early-stop horizon
+(`best_epoch + patience`), not `MAX_EPOCH`, because nothing here has ever
+reached the ceiling.
 
 ## Known limits
 
